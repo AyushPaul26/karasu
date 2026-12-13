@@ -31,6 +31,10 @@ import { type ExampleProject, type Project } from "@karasu-tools/core";
 
 const ACTION_ERROR_DISMISS_MS = 6000;
 
+function isAtOrBelow(path: string | null, root: string): path is string {
+  return path !== null && (path === root || path.startsWith(`${root}/`));
+}
+
 /**
  * ProjectModeApp — OPFS モードのアプリケーションシェル。
  * プロジェクト管理 + サイドバーを AppShell に注入する。
@@ -186,7 +190,7 @@ export function ProjectModeApp() {
 
   const handleFileDeleted = useCallback(
     (path: string) => {
-      if (currentFilePath === path) {
+      if (isAtOrBelow(currentFilePath, path)) {
         dispatch({ type: "SELECT_FILE", path: "", content: "" });
       }
     },
@@ -195,8 +199,8 @@ export function ProjectModeApp() {
 
   const handleFileRenamed = useCallback(
     (oldPath: string, newPath: string) => {
-      if (currentFilePath === oldPath) {
-        void selectFile(newPath);
+      if (isAtOrBelow(currentFilePath, oldPath)) {
+        void selectFile(newPath + currentFilePath.slice(oldPath.length));
       }
     },
     [currentFilePath, selectFile],

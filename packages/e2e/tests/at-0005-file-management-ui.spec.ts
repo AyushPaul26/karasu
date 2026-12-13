@@ -15,11 +15,11 @@ import { editorTextbox } from "../fixtures/keyboard.js";
  *  - Rename moves the file in OPFS and re-selects the open file at its new path
  *  - Delete asks `window.confirm`: accept removes the file and clears the
  *    editor, dismiss leaves everything in place
+ *  - Renaming or deleting a folder updates the editor for its open descendant
  *  - Clicking the open file keeps an edit whose save has not committed (#3626)
  *
  * Out of scope:
  *  - `.krs.style` extension preservation (unit: `useFileTreeOps.test.ts`).
- *  - Directory rename / delete (unit: `useFileTreeOps.test.ts`).
  */
 
 const INDEX_KRS = 'system "Index Content" {}\n';
@@ -29,6 +29,27 @@ async function seedTwoFiles(opfs: OpfsFixture) {
   await opfs.seed({
     projects: [
       { id: "files", name: "Files", files: { "index.krs": INDEX_KRS, "other.krs": OTHER_KRS } },
+    ],
+    lastProjectId: "files",
+  });
+  await opfs.gotoApp();
+}
+
+const NESTED_KRS = 'system "Nested Content" {}\n';
+const NEIGHBOUR_KRS = 'system "Neighbour Content" {}\n';
+
+async function seedNestedFiles(opfs: OpfsFixture) {
+  await opfs.seed({
+    projects: [
+      {
+        id: "files",
+        name: "Files",
+        files: {
+          "index.krs": INDEX_KRS,
+          "src/nested/a.krs": NESTED_KRS,
+          "src-extra/other.krs": NEIGHBOUR_KRS,
+        },
+      },
     ],
     lastProjectId: "files",
   });
@@ -138,6 +159,74 @@ test.describe("AT-0005 File management UI", () => {
 
     await expect.poll(() => opfs.read("/projects/files/index.krs")).toBeNull();
     expect(await opfs.read("/projects/files/other.krs")).toBe(OTHER_KRS);
+  });
+
+  test("renaming a folder moves the editor's autosave to the open descendant (AC-3 / AC-6)", async ({
+    page,
+    opfs,
+  }) => {
+    await seedNestedFiles(opfs);
+    await treeItem(page, "src").click();
+    await treeItem(page, "nested").click();
+    await treeItem(page, "a.krs").click();
+    await expect(page.locator(".monaco-editor")).toContainText("Nested Content");
+
+    await treeContextMenuAction(page, "src", "Rename");
+    const input = page.getByRole("textbox", { name: "Name", exact: true });
+    await input.fill("lib");
+    await input.press("Enter");
+    await expect(treeItem(page, "src")).toHaveCount(0);
+    await expect.poll(() => opfs.read("/projects/files/lib/nested/a.krs")).toBe(NESTED_KRS);
+
+    const edited = 'system "Edited in Moved Folder" {}\n';
+    await replaceEditorContent(page, edited);
+    await expect
+      .poll(async () => ({
+        moved: (await opfs.read("/projects/files/lib/nested/a.krs"))?.replace(/\r\n/g, "\n"),
+        previous: await opfs.read("/projects/files/src/nested/a.krs"),
+      }))
+      .toEqual({ moved: edited, previous: null });
+  });
+
+  test("deleting a folder clears the editor for its open descendant (AC-4 / AC-6)", async ({
+    page,
+    opfs,
+  }) => {
+    await seedNestedFiles(opfs);
+    await treeItem(page, "src").click();
+    await treeItem(page, "nested").click();
+    await treeItem(page, "a.krs").click();
+    const editor = page.locator(".monaco-editor");
+    await expect(editor).toContainText("Nested Content");
+
+    page.once("dialog", (dialog) => void dialog.accept());
+    await treeContextMenuAction(page, "src", "Delete");
+    await expect(treeItem(page, "src")).toHaveCount(0);
+    await expect(editor).not.toContainText("Nested Content");
+    expect(await opfs.read("/projects/files/src/nested/a.krs")).toBeNull();
+  });
+
+  test("deleting a folder keeps a similarly named sibling's editor open (AC-4 / AC-6)", async ({
+    page,
+    opfs,
+  }) => {
+    await seedNestedFiles(opfs);
+    await treeItem(page, "src-extra").click();
+    await treeItem(page, "other.krs").click();
+    await expect(page.locator(".monaco-editor")).toContainText("Neighbour Content");
+
+    page.once("dialog", (dialog) => void dialog.accept());
+    await treeContextMenuAction(page, "src", "Delete");
+    await expect(treeItem(page, "src")).toHaveCount(0);
+
+    const edited = 'system "Neighbour Edited" {}\n';
+    await replaceEditorContent(page, edited);
+    await expect
+      .poll(async () =>
+        (await opfs.read("/projects/files/src-extra/other.krs"))?.replace(/\r\n/g, "\n"),
+      )
+      .toBe(edited);
+    expect(await opfs.read("/projects/files/src/nested/a.krs")).toBeNull();
   });
 
   test("context menu Delete keeps the file when the confirm is dismissed (AC-4)", async ({
